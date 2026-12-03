@@ -120,6 +120,12 @@ class Plugin:
             if not umo:
                 continue
             entry = gate.entry_of(doc, umo)
+    async def _commit(self, decision, cfg, moment):
+        def update(doc):
+            entry = dict(doc)
+            entry["today_date"] = today
+            entry["today_count"] = gate.today_count(entry, today) + 1
+            return entry
 '''
         m,a=installer['patched'](main,api)
         self.assertIn('allowed_umos',a);self.assertIn('await workflow_bridge.patrol(self)',m)

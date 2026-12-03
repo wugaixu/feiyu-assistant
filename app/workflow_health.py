@@ -70,6 +70,8 @@ def assess(workflow,target,policies,data,dependencies,agent,storage,now=None):
         '当前 SDK 账号在线，身份匹配' if sdk_ok else ('连接离线、需要登录或账号身份不匹配'),str(sdk.get('nickname') or '未取得账号状态'),'overview')
     if not fresh:add('inbox','私信接收与入库','error','接收器状态缺失或已过期，不能据旧记录认定在线',f'状态距今 {age if age is not None else "未知"} 秒')
     elif receiver.get('state')=='disabled':add('inbox','私信接收与入库','off','接收器未启用',f'状态距今 {age} 秒')
+    elif not receiving and receiver.get('error_class')=='OperationalError' and 'database is locked' in str(receiver.get('error','')).lower():
+        add('inbox','私信接收与入库','error','数据库写入被占用，接收器暂时无法入库。写锁释放后会继续检查。','数据库写锁','logs')
     elif not receiving:add('inbox','私信接收与入库','error','接收器报告异常，请查看日志',str(receiver.get('error_class') or receiver.get('state')),'logs')
     elif not data.get('ok'):add('inbox','私信接收与入库','warn','接收器在线，但管理台无法读取任务数据库','数据库状态待核验','logs')
     elif (receiver.get('ingest') or {}).get('rejected'):add('inbox','私信接收与入库','warn','坏消息已隔离，其余消息继续接收',f"本轮隔离 {receiver['ingest']['rejected']} 条")

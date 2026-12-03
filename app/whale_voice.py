@@ -32,7 +32,8 @@ def permit(db,task_id,session_id):
         job=db.execute("SELECT destination,expires,status FROM diary_proactive_jobs WHERE id=?",(task_id,)).fetchone()
         if not job or job[2]!='generating' or job[1]<=time.time() or json.loads(job[0])!=target() or json.loads(job[0]).get('session_id')!=session_id:return ''
     schema(db)
-    with db:db.execute('INSERT OR IGNORE INTO whale_voice_permits(token,task_id,session_id,expires) VALUES(?,?,?,?)',(secrets.token_hex(24),task_id,session_id,time.time()+600))
+    from app.astrbot_limits import TOOL_LEASE_SECONDS
+    with db:db.execute('INSERT OR IGNORE INTO whale_voice_permits(token,task_id,session_id,expires) VALUES(?,?,?,?)',(secrets.token_hex(24),task_id,session_id,time.time()+TOOL_LEASE_SECONDS))
     return db.execute('SELECT token FROM whale_voice_permits WHERE task_id=?',(task_id,)).fetchone()[0]
 
 

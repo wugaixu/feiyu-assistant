@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from app import visual_delivery
 from app import task_materials
+from app.astrbot_limits import TOOL_LEASE_SECONDS
 
 PREFIX='[本轮看图许可:'
 
@@ -32,7 +33,7 @@ def permit(db,task_id,session_id,records):
     schema(db)
     with db:
         db.execute('INSERT OR IGNORE INTO local_vision_permits(token,task_id,session_id,expires,images,texts) VALUES(?,?,?,?,?,?)',
-                   (secrets.token_hex(24),task_id,session_id,time.time()+600,json.dumps(images),json.dumps(texts)))
+                   (secrets.token_hex(24),task_id,session_id,time.time()+TOOL_LEASE_SECONDS,json.dumps(images),json.dumps(texts)))
     return db.execute('SELECT token FROM local_vision_permits WHERE task_id=?',(task_id,)).fetchone()[0]
 
 

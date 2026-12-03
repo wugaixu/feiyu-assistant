@@ -127,11 +127,11 @@ def candidates(db):
         if table in tables:
             protected.update(r[0] for r in db.execute(f"SELECT task_id FROM {table} WHERE status IN ('pending','attempted','processing')"))
     ended={t for t,s in tasks.items() if s in ('done','failed') and t not in protected}
-    groups={};records=[]
+    groups={}
+    roots={kind:[root.resolve() for root in resource_dirs(kind)] for kind in FOLDERS}
     def add(kind,path,finished,record_id):
         p=Path(path).resolve()
-        for root in resource_dirs(kind):
-            root=root.resolve()
+        for root in roots[kind]:
             if p.is_relative_to(root) and p!=root:
                 child=root/p.relative_to(root).parts[0]
                 if not re.fullmatch(r'[0-9a-f]{16,32}|\d{15,25}',child.name):return
@@ -140,7 +140,7 @@ def candidates(db):
                 if record_id not in item['record_ids']:item['record_ids'].append(record_id)
                 return
     for task in tasks:
-        for root in resource_dirs('context'):add('context',root/task/'context.md',task in ended,task)
+        for root in roots['context']:add('context',root/task/'context.md',task in ended,task)
     if 'media_records' in tables:
         for task,attached,raw in db.execute('SELECT id,attached_to,record_json FROM media_records'):
             try:r=json.loads(raw)
@@ -157,7 +157,7 @@ def candidates(db):
                 if clip.get('cache_file'):add('analysis',clip['cache_file'],finished,task)
             video=str((r.get('video') or {}).get('video_id') or '')
             if re.fullmatch(r'\d{15,25}',video):
-                for root in resource_dirs('content'):add('content',root/video/'transcript.json',finished,task)
+                for root in roots['content']:add('content',root/video/'transcript.json',finished,task)
     protected_paths=set()
     if 'reply_outbox' in tables:
         protected_paths={str(Path(r[0]).resolve()) for r in db.execute("SELECT path FROM reply_outbox WHERE kind IN ('image','audio') AND path IS NOT NULL AND status IN ('pending','attempted','processing','outcome_uncertain')")}
@@ -222,18 +222,19 @@ def busy(db):
 def execute(value,db=None):
     owns=db is None;db=db or _db();result={'time':time.time(),'deleted':[],'skipped':[],'bytes':0}
     try:
-        with db:
-            db.execute('BEGIN IMMEDIATE')
-            if busy(db):return {**result,'state':'deferred_busy'}
-            current={(i['kind'],i['path']) for i in candidates(db)}
-            for item in value['items']:
-                p=Path(item['path']);kind=item['kind']
-                try:
-                    # Recheck under the write transaction before every deletion.
-                    if busy(db):raise ValueError('Workflow became busy')
-                    current={(i['kind'],i['path']) for i in candidates(db)}
-                    # Revalidate absolute roots, ownership, completion and tree contents.
-                    if (kind,str(p)) not in current:raise ValueError('Resource is no longer eligible')
+        version=db.execute('PRAGMA data_version').fetchone()[0]
+        if busy(db):return {**result,'state':'deferred_busy'}
+        current={(i['kind'],i['path']):i for i in candidates(db)}
+        for item in value['items']:
+            p=Path(item['path']);kind=item['kind']
+            try:
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    if db.execute('PRAGMA data_version').fetchone()[0]!=version:
+                        return {**result,'state':'deferred_busy'}
+                    eligible=current.get((kind,str(p)))
+                    if not eligible or bool(item.get('file'))!=bool(eligible.get('file')):
+                        raise ValueError('Resource is no longer eligible')
                     if item.get('file'):
                         if kind!='outgoing' or p.resolve()!=p or p.parent.resolve() not in [d.resolve() for d in outgoing_dirs()] or not p.name.startswith(OUTGOING_PREFIXES):
                             raise ValueError('Unexpected cleanup target')
@@ -245,7 +246,7 @@ def execute(value,db=None):
                     if tree_info(p)['fingerprint']!=item['fingerprint']:raise ValueError('Resource changed since preview')
                     shutil.rmtree(p)
                     result['deleted'].append(str(p));result['bytes']+=item['bytes']
-                    for task in item['record_ids']:
+                    for task in eligible['record_ids']:
                         row=db.execute('SELECT record_json FROM media_records WHERE id=?',(task,)).fetchone()
                         if not row:continue
                         record=json.loads(row[0]);record.setdefault('cleanup',{})[kind]=result['time']
@@ -254,7 +255,7 @@ def execute(value,db=None):
                             for f in record.get('files',[]):f['status']='cleaned'
                         elif kind=='analysis':record['shared_video_analysis']={**record.get('shared_video_analysis',{}),'status':'cleaned'}
                         db.execute('UPDATE media_records SET record_json=? WHERE id=?',(json.dumps(record,ensure_ascii=False),task))
-                except (OSError,ValueError) as exc:result['skipped'].append({'path':str(p),'reason':type(exc).__name__})
+            except (OSError,ValueError) as exc:result['skipped'].append({'path':str(p),'reason':type(exc).__name__})
         result['state']='completed';return result
     finally:
         if owns:db.close()

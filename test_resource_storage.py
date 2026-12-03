@@ -1,4 +1,4 @@
-import json,os,tempfile,time,unittest,uuid
+import json,os,sqlite3,tempfile,time,unittest,uuid
 from pathlib import Path
 from unittest.mock import patch
 from app import resource_storage as s
@@ -62,11 +62,35 @@ class StorageTests(unittest.TestCase):
         self.assertGreater(value['config']['next_run_at'],time.time()+2*3600)
 
     def test_deletes_only_previewed_completed_resources_and_marks_db(self):
-        paths=self.fixture();value=s.plan(self.db);result=s.execute(value,self.db)
+        paths=self.fixture();value=s.plan(self.db)
+        with patch.object(s,'candidates',wraps=s.candidates) as scan:
+            result=s.execute(value,self.db)
+        scan.assert_called_once_with(self.db)
         self.assertEqual(len(result['deleted']),4);self.assertTrue(all(not p.exists() for p in paths))
         raw=self.db.execute('SELECT record_json FROM media_records').fetchone()[0]
         self.assertEqual(json.loads(raw)['status'],'cleaned')
         self.assertEqual(self.db.execute('SELECT status FROM live_tasks').fetchone()[0],'done')
+
+    def test_new_task_during_cleanup_scan_keeps_candidates_and_does_not_block_writer(self):
+        paths=self.fixture();value=s.plan(self.db)
+        real_scan=s.candidates
+        writer=sqlite3.connect(self.root/'assistant.sqlite3',timeout=.1)
+        self.addCleanup(writer.close)
+        new_task=uuid.uuid4().hex
+
+        def scan(db):
+            snapshot=real_scan(db)
+            with writer:
+                writer.execute('INSERT INTO live_tasks VALUES(?,?,?,?,?,NULL)',
+                               (new_task,'owner',time.time(),'{}','pending'))
+            return snapshot
+
+        with patch.object(s,'candidates',side_effect=scan):
+            result=s.execute(value,self.db)
+        self.assertEqual(result['state'],'deferred_busy')
+        self.assertEqual(result['deleted'],[])
+        self.assertTrue(all(path.exists() for path in paths))
+        self.assertEqual(self.db.execute('SELECT status FROM live_tasks WHERE id=?',(new_task,)).fetchone()[0],'pending')
 
     def test_active_and_shared_analysis_protected(self):
         paths=self.fixture();other=uuid.uuid4().hex;self.fixture('processing',other,paths[1]/'timeline-v2')

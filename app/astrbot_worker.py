@@ -162,7 +162,8 @@ def _run(task_id,target):
                 gpt_sovits.wake('whale-permit')
             except Exception:
                 pass
-        outputs=client.chat(target['session_id'],input_parts(prompt,[]),target.get('config_id','default'))
+        from app.astrbot_limits import TURN_TIMEOUT_SECONDS
+        outputs=client.chat(target['session_id'],input_parts(prompt,[]),target.get('config_id','default'),timeout=TURN_TIMEOUT_SECONDS)
         parts=finalize_parts(outputs,task_id,report,allow_audio=message.get('transport') in ('whale','qq'))
         for part in parts:
             if part['type']=='audio':

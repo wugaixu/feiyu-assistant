@@ -442,6 +442,7 @@ class AstrbotWorkerTests(unittest.TestCase):
         with patch.object(aw.client, 'chat', return_value=[{'type': 'text', 'text': '好的，收到'}]) as chat:
             aw.run(TID, self.target())
         chat.assert_called_once()
+        self.assertEqual(chat.call_args.kwargs['timeout'], 900)
         store = self.reopen()
         try:
             self.assertEqual(store.db.execute('SELECT status FROM live_tasks').fetchone()[0], 'done')

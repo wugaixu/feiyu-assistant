@@ -1,5 +1,6 @@
 """Installed as diary plugin's workflow_bridge.py; no AstrBot core patches."""
 import asyncio,copy,json,sys,time
+from datetime import timedelta
 from pathlib import Path
 PROJECT=Path(r'__PROJECT_DIR__')
 if str(PROJECT) not in sys.path:sys.path.insert(0,str(PROJECT))
@@ -12,7 +13,7 @@ from app.live_service import LiveStore,ROOT
 from .core.proactive import diagnostics
 
 def mark_loaded(plugin):
-    report={'adapter_version':1,'adapter_revision':2,'updated_at':time.time(),'checked_at':None,
+    report={'adapter_version':1,'adapter_revision':3,'updated_at':time.time(),'checked_at':None,
             'enabled':plugin.settings.subsystem('proactive'),'reason':'接入就绪，等待插件定期巡检',
             **{k:plugin.settings.proactive.get(k) for k in ('patrol_minutes','daily_limit_private','min_interval_minutes')}}
     (ROOT/'diary-proactive-state.json').write_text(json.dumps(report,ensure_ascii=False),encoding='utf-8')
@@ -33,10 +34,39 @@ async def patrol_runtime(plugin,runtime):
     with plugin._bind_runtime(runtime):
         await patrol(plugin)
 
+async def repair_daily_counter(plugin,db):
+    """One-time repair of carried counts, using workflow turns, not text parts.
+
+    Only the selected workflow owner is reconciled, under the plugin's own
+    store lock. Include failed/in-flight reservations so retries cannot evade
+    the quota. Keep last_sent_at, slots, mood, diary and configuration intact.
+    """
+    store=getattr(plugin.proactive,'store',None)
+    umo=bridge.expected_umo()
+    if store is None or not umo:return
+    now=plugin._now();day=now.date().isoformat()
+    start=now.replace(hour=0,minute=0,second=0,microsecond=0)
+    count=db.execute('SELECT COUNT(*) FROM diary_proactive_jobs WHERE umo=? AND created>=? AND created<?',
+                     (umo,start.timestamp(),(start+timedelta(days=1)).timestamp())).fetchone()[0]
+    def update(doc):
+        sessions=dict(doc.get('sessions') or {});entry=dict(sessions.get(umo) or {})
+        repair=entry.get('workflow_counter_repair')
+        if isinstance(repair,dict) and repair.get('version')==1:return None
+        try:old=int(entry.get('today_count') or 0)
+        except (TypeError,ValueError):return None
+        if entry.get('today_date')!=day or old<=count:return None
+        entry['today_count']=count
+        entry['workflow_counter_repair']={'version':1,'date':day,'before':old,'after':count}
+        sessions[umo]=entry;doc['sessions']=sessions
+        return doc
+    await store.update(update)
+
+
 async def sync(plugin):
     store=LiveStore(ROOT/'assistant.sqlite3');db=store.db
     try:
         bridge.schema(db)
+        await repair_daily_counter(plugin,db)
         from app.outbox import SUCCESS
         for row in bridge.jobs(db,"ack_state='pending'"):
             states=[x[0] for x in db.execute('SELECT status FROM reply_outbox WHERE task_id=? ORDER BY seq',(row['id'],))]
@@ -73,9 +103,11 @@ async def patrol(plugin):
             if decision:
                 bridge.enqueue(store.db,decision)
                 reason='插件已触发，等待统一发送队列处理'
+            elif getattr(plugin.proactive,'store',None) is not None:
+                reason=str(plugin.proactive.store.read().get('diagnostic',{}).get('reason') or reason)
     except Exception as exc:reason='插件接入检查失败：'+type(exc).__name__
     finally:
-        report={'adapter_version':1,'adapter_revision':2,'updated_at':time.time(),'checked_at':time.time(),'enabled':enabled,'reason':reason,
+        report={'adapter_version':1,'adapter_revision':3,'updated_at':time.time(),'checked_at':time.time(),'enabled':enabled,'reason':reason,
                 'patrol_minutes':plugin.settings.proactive.get('patrol_minutes'),
                 'daily_limit_private':plugin.settings.proactive.get('daily_limit_private'),
                 'min_interval_minutes':plugin.settings.proactive.get('min_interval_minutes')}

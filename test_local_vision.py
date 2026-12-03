@@ -3,6 +3,7 @@ from pathlib import Path
 from app import local_vision
 from app.sdk_receiver import OWNER
 import test_visual_delivery as fixtures
+from unittest.mock import patch
 
 
 class LocalVisionTests(unittest.TestCase):
@@ -41,6 +42,19 @@ class LocalVisionTests(unittest.TestCase):
         self.assertEqual(local_vision.permit(self.db,'task','session',[]),'')
         self.db.execute("UPDATE live_tasks SET status='done'")
         with self.assertRaises(ValueError):local_vision.permit(self.db,'task','session',[])
+
+    def test_slow_multistep_turn_keeps_lease_but_finished_or_overdue_turn_cannot_read(self):
+        record=self.image();path=record['files'][0]['path']
+        started=time.time()
+        with patch.object(local_vision.time,'time',return_value=started):
+            token=local_vision.permit(self.db,'task','session',[record])
+        with patch.object(local_vision.time,'time',return_value=started+420):
+            self.assertEqual(local_vision.read(self.db,token,path)['mimeType'],'image/png')
+            self.db.execute("UPDATE live_tasks SET status='done'")
+            with self.assertRaises(ValueError):local_vision.read(self.db,token,path)
+        self.db.execute("UPDATE live_tasks SET status='processing'")
+        with patch.object(local_vision.time,'time',return_value=started+961):
+            with self.assertRaises(ValueError):local_vision.read(self.db,token,path)
 
 
 if __name__=='__main__':unittest.main()

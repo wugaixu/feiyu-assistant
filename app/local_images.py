@@ -126,7 +126,8 @@ def permit(db,task_id,session_id):
     if raw.get('direction')!='incoming' or raw.get('origin')=='local_schedule' or raw.get('is_group'):return ''
     schema(db)
     token=secrets.token_hex(24);now=time.time()
-    with db:db.execute('INSERT OR IGNORE INTO local_image_permits VALUES(?,?,?,?,?)',(token,task_id,session_id,now,now+240))
+    from app.astrbot_limits import TOOL_LEASE_SECONDS
+    with db:db.execute('INSERT OR IGNORE INTO local_image_permits VALUES(?,?,?,?,?)',(token,task_id,session_id,now,now+TOOL_LEASE_SECONDS))
     token=db.execute('SELECT token FROM local_image_permits WHERE task_id=?',(task_id,)).fetchone()[0]
     return '\n[本地生图许可:'+token+']\n'
 
